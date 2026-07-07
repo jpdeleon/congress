@@ -1,0 +1,38 @@
+version: 1
+project:
+  title: Philippine Congress Data Analysis
+  description: Reproducible analysis of Philippine Congress members, bills, committees, and legislative activity using the Open Congress API.
+  keywords:
+    - Philippines
+    - Congress
+    - open data
+    - legislation
+    - Jupyter Book
+  authors:
+    - name: BetterGovPH
+  github: https://github.com/bettergovph/congress-book
+  license:
+    content: CC0-1.0
+  toc:
+    - file: index.md
+    - title: Foundations
+      children:
+        - file: chapters/00-api-overview.md
+    - title: Legislative Activity
+      children:
+        - file: chapters/01-congress-activity.md
+        - file: chapters/02-bill-pipeline.md
+        - file: chapters/03-policy-topics.md
+    - title: Legislators
+      children:
+        - file: chapters/04-legislator-productivity.md
+        - file: chapters/05-membership-history.md
+    - title: Appendix
+      children:
+        - file: chapters/appendix-topic-roadmap.md
+        - file: docs/full-text-ingestion.md
+site:
+  template: book-theme
+  title: Philippine Congress Data Analysis
+  options:
+    logo_text: Philippine Congress Data Analysis
