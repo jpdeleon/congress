@@ -23,10 +23,13 @@ project:
         - file: chapters/01-congress-activity.md
         - file: chapters/02-bill-pipeline.md
         - file: chapters/03-policy-topics.md
+        - file: chapters/06-metadata-text-audit.md
+        - file: chapters/08-legislative-events-alignment.md
     - title: Legislators
       children:
         - file: chapters/04-legislator-productivity.md
         - file: chapters/05-membership-history.md
+        - file: chapters/07-legislator-networks-demographics.md
     - title: Appendix
       children:
         - file: chapters/appendix-topic-roadmap.md

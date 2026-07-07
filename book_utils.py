@@ -5,9 +5,6 @@ from __future__ import annotations
 import os
 from typing import Any
 
-import pandas as pd
-import requests
-
 API_BASE_URL = os.getenv(
     "OPEN_CONGRESS_API_BASE_URL",
     "https://open-congress-api.bettergov.ph/api",
@@ -16,6 +13,8 @@ API_BASE_URL = os.getenv(
 
 def api_get(path: str, **params: Any) -> tuple[Any, dict[str, Any] | None]:
     """Call an Open Congress API path and return data plus pagination metadata."""
+    import requests
+
     clean_params = {key: value for key, value in params.items() if value is not None}
     response = requests.get(
         f"{API_BASE_URL}/{path.lstrip('/')}",
@@ -66,6 +65,60 @@ def latest_congress_number() -> int:
     return int(max(row["congress"] for row in stats["bills_by_congress"]))
 
 
-def dataframe(path: str, **params: Any) -> pd.DataFrame:
+def congress_range() -> list[int]:
+    """Return every congress number present in `/stats`, ascending (e.g. 8..20).
+
+    Used to drive the interactive congress selectors so the range always matches
+    whatever the API actually serves instead of being hard-coded.
+    """
+    stats, _ = api_get("stats")
+    return sorted(int(row["congress"]) for row in stats["bills_by_congress"])
+
+
+def wrap_label(text: Any, width: int = 26, max_lines: int = 2) -> str:
+    """Wrap a long name onto multiple lines for Plotly axis labels.
+
+    Philippine legislator names are frequently long (compound surnames, nicknames
+    in quotes, honorifics, and suffixes such as ``Jr.``/``III``). Left unhandled
+    they overflow horizontal-bar axes and get clipped. This inserts ``<br>`` breaks
+    so the name renders on up to ``max_lines`` lines and truncates the remainder
+    with an ellipsis; the untruncated value should still be shown on hover.
+    """
+    import textwrap
+
+    cleaned = " ".join(str(text).split())
+    if not cleaned:
+        return cleaned
+    lines = textwrap.wrap(cleaned, width=width) or [cleaned]
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = lines[-1].rstrip(".") + "…"
+    return "<br>".join(lines)
+
+
+def searchable_table(df: Any, caption: str | None = None, page_length: int = 10, **kwargs: Any) -> None:
+    """Render a DataFrame as a client-side searchable, sortable, paginated table.
+
+    Uses itables (DataTables.js loaded from a CDN via ``connected=True``) so the
+    reader can search by legislator name, sort any column, and page through results
+    directly in the static HTML build - no live kernel required.
+    """
+    from itables import show
+
+    show(
+        df,
+        caption=caption,
+        connected=True,
+        paging=True,
+        pageLength=page_length,
+        classes="display nowrap compact",
+        column_filters=False,
+        **kwargs,
+    )
+
+
+def dataframe(path: str, **params: Any) -> Any:
     """Fetch a paginated endpoint and return a pandas DataFrame."""
+    import pandas as pd
+
     return pd.DataFrame(fetch_all(path, **params))
