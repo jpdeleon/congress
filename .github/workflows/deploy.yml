@@ -40,6 +40,10 @@ jobs:
       - name: Build static site
         env:
           OPEN_CONGRESS_API_BASE_URL: ${{ vars.OPEN_CONGRESS_API_BASE_URL }}
+          # Project Pages are served from https://<owner>.github.io/<repo>/, so the
+          # site must be built under that subpath. Deriving it from the repo name
+          # keeps it correct even if the repository is renamed or forked.
+          BASE_URL: /${{ github.event.repository.name }}
         run: |
           export OPEN_CONGRESS_API_BASE_URL="${OPEN_CONGRESS_API_BASE_URL:-https://open-congress-api.bettergov.ph/api}"
           myst build --html --execute
