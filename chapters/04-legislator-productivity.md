@@ -30,7 +30,7 @@ co-authored bill counts for every listed author.
 - **H2.** The most prolific authors cluster in one chamber (the House files far
   more bills overall).
 - **H3.** Author linkage is thin for the oldest congresses, so this analysis is
-  only reliable from roughly the 13th Congress onward (see the completeness audit).
+  sensitive to linkage gaps in every congress (see the completeness audit).
 ```
 
 ```{admonition} Interactivity
@@ -54,7 +54,7 @@ from pathlib import Path
 cwd = Path.cwd().resolve()
 sys.path[:0] = [str(cwd), str(cwd.parent)]
 
-from book_utils import api_get, fetch_all, full_name, wrap_label, searchable_table
+from book_utils import api_get, fetch_all, full_name, wrap_label, searchable_table, load_documents, unique_authors
 ```
 
 ```{code-cell} ipython3
@@ -66,7 +66,8 @@ from book_utils import api_get, fetch_all, full_name, wrap_label, searchable_tab
 stats, _ = api_get("stats")
 available = sorted(int(row["congress"]) for row in stats["bills_by_congress"])
 SELECTED_CONGRESS = available[-1]          # <-- edit this (e.g. 17, 18, 19)
-SELECTED_CONGRESS = min(max(SELECTED_CONGRESS, available[0]), available[-1])
+if SELECTED_CONGRESS not in available:
+    raise ValueError(f"Choose a congress from {available}")
 print(f"Analyzing the {SELECTED_CONGRESS}th Congress")
 ```
 
@@ -74,7 +75,7 @@ print(f"Analyzing the {SELECTED_CONGRESS}th Congress")
 :tags: [hide-input]
 
 # --- COLLAPSIBLE INGESTION BLOCK ---
-documents = pd.DataFrame(fetch_all("documents", congress=SELECTED_CONGRESS))
+documents = load_documents(SELECTED_CONGRESS)
 documents[["name", "subtype", "date_filed", "authors"]].head()
 ```
 
@@ -87,26 +88,29 @@ documents[["name", "subtype", "date_filed", "authors"]].head()
 # split by chamber (subtype), keyed by a stable (id, name) tuple.
 author_counts = Counter()
 author_chamber_counts = Counter()
+author_names = {}
 
 for _, row in documents.iterrows():
-    for author in row.get("authors") or []:
+    for author in unique_authors(row.get("authors")):
         author_id = author.get("id")
         name = full_name(author)
-        if author_id and name:
-            key = (author_id, name)
+        if author_id is not None:
+            key = str(author_id)
+            author_names[key] = name or key
             author_counts[key] += 1
-            author_chamber_counts[(author_id, name, row.get("subtype"))] += 1
+            author_chamber_counts[(key, row.get("subtype") or "Unknown")] += 1
 
 top_authors = pd.DataFrame(
-    [{"author_id": key[0], "author": key[1], "authored_bills": value} for key, value in author_counts.items()]
+    [{"author_id": key, "author": author_names[key], "authored_bills": value} for key, value in author_counts.items()],
+    columns=["author_id", "author", "authored_bills"]
 ).sort_values("authored_bills", ascending=False)
 
 print(f"Distinct authors with at least one linked bill: {len(top_authors)}")
 top_authors.head(20)
 ```
 
-If `top_authors` is nearly empty here, you have almost certainly selected an early
-congress where author links were never digitized — **H3** in action.
+If `top_authors` is nearly empty here, inspect the reported author-link coverage before interpreting the ranking.
+An empty table alone cannot establish why links are missing.
 
 ## Search Every Author
 
@@ -154,13 +158,29 @@ fig.update_layout(margin={"l": 160}, yaxis_title="")
 fig
 ```
 
-The steep drop-off from the top author downward is the concentration predicted by
-**H1**.
+Authorship credits can exceed the number of bills because co-authors each
+receive credit. The following statistic measures concentration among observed
+credits; unlinked and zero-bill legislators are excluded. It is not a share of
+unique bills or a measure of legislative effectiveness.
+
+```{code-cell} ipython3
+:tags: [hide-input]
+
+# "Top 10" depends on how many authors there are; the top-10%-of-authors share
+# is comparable across congresses of different sizes.
+credits = top_authors["authored_bills"].sum()
+if credits:
+    top_decile = max(1, round(len(top_authors) * 0.1))
+    print(f"Top 10 authors' share of observed credits: {top_authors.head(10)['authored_bills'].sum() / credits:.1%}")
+    print(f"Top 10% of authors ({top_decile}) share of observed credits: {top_authors.head(top_decile)['authored_bills'].sum() / credits:.1%}")
+else:
+    print("No linked authorship credits")
+```
 
 ## Top Authors by Chamber
 
-Do the leaders sit in one chamber? Color splits each author's output into House
-and Senate bills.
+Color splits each author's linked bills by bill type. Bill type describes the
+document; it does not independently establish the author's chamber membership.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
@@ -170,9 +190,9 @@ and Senate bills.
 # authors, and wrap their names for the axis.
 by_type = pd.DataFrame(
     [
-        {"author_id": author_id, "author": author, "bill_type": subtype, "bills": count}
-        for (author_id, author, subtype), count in author_chamber_counts.items()
-    ]
+        {"author_id": author_id, "author": author_names[author_id], "bill_type": subtype, "bills": count}
+        for (author_id, subtype), count in author_chamber_counts.items()
+    ], columns=["author_id", "author", "bill_type", "bills"]
 )
 top_author_ids = top_authors.head(15)["author_id"]
 by_type = by_type[by_type["author_id"].isin(top_author_ids)].copy()
@@ -193,8 +213,8 @@ fig.update_layout(margin={"l": 160}, yaxis_title="")
 fig
 ```
 
-If nearly all the top bars are a single color, that is **H2** confirmed for this
-congress.
+Assess chamber membership using verified membership records before interpreting
+this bill-type split as a chamber comparison.
 
 ## Questions to Investigate
 

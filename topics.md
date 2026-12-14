@@ -58,10 +58,10 @@
     Analyze how quickly and in what volume Congress files bills in response to major natural disasters, typhoons, or public health crises (e.g., COVID-19).
 
 20. **Political Dynasty Legislative Footprints**  
-    Identify legislators belonging to established political families/dynasties (by analyzing shared surnames and constituencies) and compare their legislative focus (e.g., local infrastructure vs. national policy) with non-dynastic members.
+    Identify legislators belonging to established political families/dynasties (using sourced family relationships; shared surnames alone are insufficient) and compare their legislative focus (e.g., local infrastructure vs. national policy) with non-dynastic members.
 
 21. **Gender and Representation in Policy Areas**  
-    Compare the bill topics, authorship roles, and legislative success rates between male and female legislators to identify gender-based differences in policy interest or influence.
+    Use verified, sourced demographic data with unknowns retained to compare bill topics and authorship roles between demographic groups; outcome comparisons require bill-status data to identify gender-based differences in policy interest or influence.
 
 22. **Amendments vs. New Statutes**  
     Measure the ratio of bills that seek to amend or repeal existing laws versus those that propose entirely new codes or charters. This shows whether Congress is mainly modifying existing frameworks or building new ones.

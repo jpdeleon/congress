@@ -52,7 +52,7 @@ from pathlib import Path
 cwd = Path.cwd().resolve()
 sys.path[:0] = [str(cwd), str(cwd.parent)]
 
-from book_utils import api_get, fetch_all, congress_range
+from book_utils import api_get, fetch_all, congress_range, load_documents, monthly_counts
 ```
 
 ```{code-cell} ipython3
@@ -60,11 +60,12 @@ from book_utils import api_get, fetch_all, congress_range
 
 # --- COLLAPSIBLE PARAMETER BLOCK ---
 # Change SELECTED_CONGRESS to any congress the API serves (8-20). Leave it as the
-# default to analyze the most recent congress. We clamp to the valid range so a
-# typo cannot break the build.
+# default to analyze the most recent congress. Reject values outside the served
+# set instead of silently changing the requested congress.
 available = congress_range()
 SELECTED_CONGRESS = available[-1]          # <-- edit this (e.g. 13, 17, 19)
-SELECTED_CONGRESS = min(max(SELECTED_CONGRESS, available[0]), available[-1])
+if SELECTED_CONGRESS not in available:
+    raise ValueError(f"Choose a congress from {available}")
 print(f"Available congresses: {available}")
 print(f"Analyzing the {SELECTED_CONGRESS}th Congress")
 ```
@@ -83,12 +84,9 @@ bills_by_congress.tail()
 :tags: [hide-input]
 
 # --- COLLAPSIBLE INGESTION BLOCK ---
-# Pull the full selected congress, sorted by filing date so the monthly timeline
-# reads chronologically. Deriving a month bucket lets us group filings by month.
-documents = pd.DataFrame(
-    fetch_all("documents", congress=SELECTED_CONGRESS, sort="date_filed", dir="asc")
-)
-documents["date_filed"] = pd.to_datetime(documents["date_filed"], errors="coerce")
+# Pull the full selected congress (complete pagination, bill-number order); the
+# month bucket groups filings chronologically.
+documents = load_documents(SELECTED_CONGRESS)
 documents["month"] = documents["date_filed"].dt.to_period("M").dt.to_timestamp()
 documents[["name", "subtype", "scope", "date_filed", "title"]].head()
 ```
@@ -105,12 +103,7 @@ formally gets going.
 # --- COLLAPSIBLE MONTHLY-PACE BLOCK ---
 # Count bills per (month, subtype). Dropping rows without a parsed month keeps
 # undated bills from collapsing into a bogus bucket.
-monthly = (
-    documents.dropna(subset=["month"])
-    .groupby(["month", "subtype"], as_index=False)
-    .size()
-    .rename(columns={"size": "bills"})
-)
+monthly = monthly_counts(documents)
 
 px.line(
     monthly,
@@ -126,20 +119,15 @@ px.line(
 ## Cumulative Filing Curve
 
 The same data as a running total. A steep early slope that flattens later is the
-signature of front-loaded filing — direct evidence for **H1**.
+a descriptive signal of front-loaded filing. Missing dates and partial terms
+limit interpretation; the chart does not test a specified front-loading threshold.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
 
 # --- COLLAPSIBLE CUMULATIVE BLOCK ---
 # Build a cumulative count over time per bill type using a running sum.
-cumulative = (
-    documents.dropna(subset=["month"])
-    .groupby(["month", "subtype"], as_index=False)
-    .size()
-    .rename(columns={"size": "bills"})
-    .sort_values("month")
-)
+cumulative = monthly.copy()
 cumulative["cumulative_bills"] = cumulative.groupby("subtype")["bills"].cumsum()
 
 px.area(
@@ -162,28 +150,28 @@ scope mix out by chamber.
 :tags: [hide-input]
 
 # --- COLLAPSIBLE SCOPE BLOCK ---
-# Normalize the scope label (fill blanks, title-case) and count by (subtype, scope).
-scope_mix = (
-    documents.assign(scope=documents["scope"].fillna("Unknown").str.title())
-    .groupby(["subtype", "scope"], as_index=False)
-    .size()
-    .rename(columns={"size": "bills"})
-)
+# Scope is already normalized by load_documents (blank -> "Unknown"). Plot the
+# share *within* each bill type so the larger House volume does not swamp the
+# Senate; raw counts stay on hover.
+scope_mix = documents.groupby(["subtype", "scope"], as_index=False).size().rename(columns={"size": "bills"})
+scope_mix["share_within_type"] = scope_mix["bills"] / scope_mix.groupby("subtype")["bills"].transform("sum")
 
 px.bar(
     scope_mix,
     x="scope",
-    y="bills",
+    y="share_within_type",
     color="subtype",
     barmode="group",
-    title=f"National and Local Scope in the {SELECTED_CONGRESS}th Congress",
-    labels={"scope": "Scope", "bills": "Bills", "subtype": "Bill type"},
-)
+    hover_data=["bills"],
+    title=f"National and Local Scope in the {SELECTED_CONGRESS}th Congress (share within bill type)",
+    labels={"scope": "Scope", "share_within_type": "Share of bill type", "subtype": "Bill type"},
+).update_layout(yaxis_tickformat=".0%")
 ```
 
-If local bars are almost entirely House-colored, that is **H2** confirmed for this
-congress. Flip `SELECTED_CONGRESS` to a couple of different values to see whether
-the pattern holds across eras (remember: congresses 8–12 have no Senate data).
+Bars are proportions within each bill type, which is what **H2** asks about;
+hover for counts. Flip `SELECTED_CONGRESS` to a couple of different values to see
+whether the pattern holds across eras, and check chapter 1 for congresses with no
+recorded Senate bills.
 
 ## Questions to Investigate
 

@@ -37,9 +37,14 @@ embeddings or a supervised topic model.
 
 ```{admonition} A note on sampling
 :class: warning
-The cross-congress selector uses a representative **sample** of bills per congress
-(for responsiveness), so the numbers are *signal rates*, not exact censuses. Treat
-them as "how prominent is this topic" rather than precise counts.
+The cross-congress selector uses a **random sample of whole pages** (up to 100
+bills each) per congress, drawn with a fixed seed under a stable bill-number
+order, so each bill has the same chance of selection. Shares therefore estimate
+congress-wide keyword prevalence; error bars are ±2 cluster standard errors
+(pages are the sampling unit). The API's default order is not used because it
+puts undated bills first. Multi-label shares may sum above 100%. Blank text
+stays in the denominator as an unmatched record. A keyword match is a signal,
+not a validated topic label.
 ```
 
 ```{code-cell} ipython3
@@ -57,25 +62,16 @@ from pathlib import Path
 cwd = Path.cwd().resolve()
 sys.path[:0] = [str(cwd), str(cwd.parent)]
 
-from book_utils import api_get, fetch_all, congress_range, searchable_table
+from book_utils import congress_range, searchable_table, keyword_mask, sample_documents, cluster_share, TOPICS
 ```
 
 ```{code-cell} ipython3
 :tags: [hide-input]
 
 # --- COLLAPSIBLE TOPIC-DEFINITION BLOCK ---
-# Transparent keyword groups. Each topic is a list of lowercase substrings; a bill
-# matches a topic if any keyword appears anywhere in its combined text fields.
-topics = {
-    "Education": ["school", "education", "teacher", "student", "university", "learning"],
-    "Health": ["health", "hospital", "medical", "patient", "disease", "medicine"],
-    "Labor": ["labor", "worker", "employment", "wage", "job", "employee"],
-    "Local Government": ["barangay", "municipality", "city", "province", "local government"],
-    "Justice": ["court", "penal", "crime", "justice", "law enforcement", "correction"],
-    "Economy": ["tax", "business", "trade", "industry", "investment", "enterprise"],
-    "Environment": ["environment", "climate", "forest", "water", "waste", "renewable"],
-    "Infrastructure": ["road", "bridge", "transport", "airport", "railway", "infrastructure"],
-}
+# Transparent keyword groups shared with chapter 8 (book_utils.TOPICS). A bill
+# matches at word boundaries, with simple plural variants in combined text fields.
+topics = TOPICS
 
 TEXT_COLS = ["title", "long_title", "congress_website_title", "congress_website_abstract"]
 
@@ -83,37 +79,48 @@ TEXT_COLS = ["title", "long_title", "congress_website_title", "congress_website_
 def build_search_text(frame: pd.DataFrame) -> pd.Series:
     """Concatenate the text fields of each bill into one lowercase search string."""
     present = [c for c in TEXT_COLS if c in frame.columns]
-    return frame[present].fillna("").agg(" ".join, axis=1).str.lower()
+    if not present or frame.empty:
+        return pd.Series("", index=frame.index, dtype=str)
+    return frame[present].fillna("").astype(str).agg(" ".join, axis=1).str.lower()
 
 
-def topic_rates(frame: pd.DataFrame) -> pd.DataFrame:
-    """Return, per topic, the share of sampled bills that mention any keyword."""
+def topic_rates(frame: pd.DataFrame, population_pages: int) -> pd.DataFrame:
+    """Per topic: estimated share of bills mentioning any keyword, with cluster SE."""
     text = build_search_text(frame)
+    pages = frame["sample_page"] if "sample_page" in frame else pd.Series(0, index=frame.index)
     rows = []
     for topic, keywords in topics.items():
-        mask = text.map(lambda t: any(kw in t for kw in keywords))
-        rows.append({"topic": topic, "share": float(mask.mean()), "bills": int(mask.sum())})
+        mask = keyword_mask(text, keywords)
+        share, se = cluster_share(mask, pages, population_pages)
+        rows.append({"topic": topic, "share": share, "se": se, "bills": int(mask.sum()),
+                     "retrieved_bills": len(frame), "text_present": int(text.str.strip().ne("").sum())})
     return pd.DataFrame(rows).sort_values("share", ascending=False)
 ```
 
 ## Topic Signals Across Congresses (8–20)
 
-Use the dropdown to switch the congress. Bars show the **share of sampled bills**
-that mention each topic, so congresses of different sizes stay comparable.
+Use the dropdown to switch the congress. Bars show the **estimated share of
+bills** that mention each topic; whiskers are ±2 standard errors. Overlapping
+whiskers mean the sample cannot distinguish the two shares.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
 
 # --- COLLAPSIBLE CROSS-CONGRESS SAMPLING BLOCK ---
-# For each congress, pull a sample (500 bills) and compute topic shares. We keep
-# a consistent topic order (from the latest congress) so the bars line up when the
-# dropdown swaps congresses.
+# For each congress, draw SAMPLE_PAGES random pages and estimate topic shares. We
+# keep a consistent topic order (from the latest congress) so the bars line up
+# when the dropdown swaps congresses.
+import math
+
 SAMPLE_PAGES = 5  # 5 pages x 100 = up to 500 bills per congress
 
-per_congress = {}
+per_congress, samples = {}, {}
 for congress in congress_range():
-    sample = pd.DataFrame(fetch_all("documents", congress=congress, page_size=100, max_pages=SAMPLE_PAGES))
-    per_congress[congress] = topic_rates(sample)
+    records, total = sample_documents(congress, pages=SAMPLE_PAGES)
+    sample = pd.DataFrame(records)
+    samples[congress] = sample
+    per_congress[congress] = topic_rates(sample, math.ceil(total / 100))
+    print(f"Congress {congress}: {len(sample)} of {total} bills sampled; nonblank text: {int(build_search_text(sample).str.strip().astype(bool).sum())}")
 
 # Fix a stable topic ordering based on the most recent congress.
 latest_congress = congress_range()[-1]
@@ -132,6 +139,7 @@ fig = go.Figure(
         y=default["topic"],
         orientation="h",
         marker_color="#2b6cb0",
+        error_x={"type": "data", "array": (2 * default["se"]).tolist()},
         text=[f"{s:.0%}" for s in default["share"]],
         textposition="outside",
     )
@@ -147,15 +155,16 @@ for congress in congress_range():
             method="update",
             args=[
                 {"x": [frame["share"].tolist()],
+                 "error_x": [{"type": "data", "array": (2 * frame["se"]).tolist()}],
                  "text": [[f"{s:.0%}" for s in frame["share"]]]},
-                {"title": f"Policy Topic Signals - {congress}th Congress (sampled)"},
+                {"title": f"Policy Topic Signals - {congress}th Congress (random page sample)"},
             ],
         )
     )
 
 fig.update_layout(
-    title=f"Policy Topic Signals - {latest_congress}th Congress (sampled)",
-    xaxis_title="Share of sampled bills mentioning the topic",
+    title=f"Policy Topic Signals - {latest_congress}th Congress (random page sample)",
+    xaxis_title="Estimated share of bills mentioning the topic",
     xaxis_tickformat=".0%",
     yaxis={"categoryorder": "array", "categoryarray": topic_order[::-1]},
     updatemenus=[
@@ -174,14 +183,15 @@ fig.update_layout(
 fig
 ```
 
-Flip through the congresses: the leading topics barely change, which is what
-**H1** and **H3** predict — legislative attention has a stable spine even as the
-edges shift.
+Differences larger than the whiskers are unlikely to be sampling noise, but can
+still reflect changing title conventions, missing text, or keyword false
+positives. Keyword prevalence is evidence about H1 and H3 only to the extent the
+dictionary is valid; it has not been checked against a hand-labeled benchmark.
 
 ## Structured Subject Tags (Latest Congress)
 
-The API also exposes a structured `subjects` list. Where present, it is a cleaner
-signal than keyword matching — but the completeness audit showed it is often
+The API also exposes a structured `subjects` list. Where present, it supplies a separate
+indexing signal that also needs validation — but the completeness audit showed it is often
 missing, so we treat it as a supplement, not a replacement.
 
 ```{code-cell} ipython3
@@ -191,15 +201,17 @@ missing, so we treat it as a supplement, not a replacement.
 # Tally the most common structured subject tags in the latest congress. Many bills
 # carry no subjects at all (see the completeness chapter), so this counts only the
 # tagged minority.
-latest_docs = pd.DataFrame(fetch_all("documents", congress=latest_congress, page_size=100, max_pages=SAMPLE_PAGES))
+latest_docs = samples[latest_congress]  # reuse the random sample drawn above
+# Presence of nonblank combined text is reported above; inspect matches manually
+# before interpreting rankings as policy attention.
 
 subjects = Counter()
 for value in latest_docs.get("subjects", pd.Series(dtype=object)).dropna():
     if isinstance(value, list):
-        subjects.update(str(item).strip().title() for item in value if str(item).strip())
+        subjects.update({str(item).strip().title() for item in value if str(item).strip()})
 
 subjects_df = pd.DataFrame(subjects.most_common(30), columns=["subject", "bills"])
-tagged = latest_docs["subjects"].map(lambda v: bool(v) if isinstance(v, list) else False).mean()
+tagged = latest_docs.get("subjects", pd.Series(index=latest_docs.index, dtype=object)).map(lambda v: bool(v) if isinstance(v, list) else False).mean()
 print(f"Share of sampled bills carrying at least one subject tag: {tagged:.0%}")
 ```
 

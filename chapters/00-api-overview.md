@@ -15,7 +15,8 @@ kernelspec:
 
 This chapter confirms the data contract we build on, introduces the utility
 functions reused by every later chapter, and audits **how complete the data is**
-across congresses. Knowing where the gaps are up front keeps the rest of the book
+across congresses. This first-page audit is a diagnostic, not an archive census.
+Knowing where observed gaps occur keeps the rest of the book
 honest: some questions can be answered well for recent congresses but not for the
 oldest ones.
 
@@ -52,7 +53,7 @@ from pathlib import Path
 cwd = Path.cwd().resolve()
 sys.path[:0] = [str(cwd), str(cwd.parent)]
 
-from book_utils import api_get, fetch_all, congress_range, searchable_table
+from book_utils import api_get, congress_range, searchable_table, field_present, unique_authors, sample_documents
 
 pd.set_option("display.max_columns", 80)
 pd.set_option("display.max_colwidth", 120)
@@ -60,8 +61,7 @@ pd.set_option("display.max_colwidth", 120)
 
 ## Database Totals
 
-The `/stats` endpoint returns database-wide totals. These are the ground-truth
-counts we normalize against later.
+The `/stats` endpoint returns database-wide totals. These describe the API archive, not a census of all legislative activity.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
@@ -93,17 +93,23 @@ endpoint_notes
 
 ## How Much Data Does Each Congress Have?
 
-Raw bill counts tell us the archive spans **13 congresses, from the 8th to the
-20th**. But volume is not the same as completeness. Below we take a small sample
-of bills from each congress and measure the completion rate of the fields the
-analysis chapters depend on.
+Raw bill counts show which congresses the archive spans. But volume is not the
+same as completeness. Below we draw a **random sample of whole pages** from each
+congress and measure the completion rate of the fields the analysis chapters
+depend on.
+
+Why not just the first page? The API's default order is `date_filed`
+descending, and the database sorts missing values *first* in descending order, so
+the first page is dominated by undated bills. Pages are instead chosen uniformly
+at random (fixed seed) under a stable `bill_number` order, so every bill has the
+same chance of selection.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
 
 # --- COLLAPSIBLE VOLUME BLOCK ---
-# bills_by_congress gives full, accurate totals (no sampling needed here).
-# We derive the Senate share so we can see exactly when Senate coverage begins.
+# bills_by_congress gives API archive totals (no sampling here).
+# Senate share describes recorded chamber mix; it is not a completeness test.
 volume = pd.DataFrame(stats["bills_by_congress"]).sort_values("congress")
 volume["senate_share"] = np.where(
     volume["total"] > 0,
@@ -122,18 +128,17 @@ volume.rename(
 )
 ```
 
-Notice the `Senate bills` column: it is **zero through the 12th Congress** and
-only becomes populated from the 13th onward. Any House-vs-Senate comparison is
-therefore only meaningful from that point forward — a direct confirmation of
-**H2**.
+Inspect the `Senate bills` column for coverage gaps. A zero means no bills are
+recorded in this API; it does not establish that the chamber filed no bills.
+Positive counts alone do not establish complete coverage.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
 
 # --- COLLAPSIBLE COMPLETENESS SAMPLING BLOCK ---
-# For each congress we pull a small sample (one page = up to 100 bills) and measure
-# the completion rate of key fields. Sampling keeps this responsive; the point is
-# the relative pattern across congresses, not an exact per-field census.
+# For each congress we draw SAMPLE_PAGES random pages (up to 100 bills each) and
+# measure the completion rate of key fields. Random pages avoid the null-first
+# default ordering; small congresses are covered in full.
 #
 # List-valued fields (authors, subjects, download_url_sources) are "present" only
 # when the list is non-empty; scalar fields (date_filed) are "present" when non-null.
@@ -142,12 +147,11 @@ LIST_FIELDS = {"authors", "subjects", "download_url_sources"}
 
 def completion_rate(frame: pd.DataFrame, field: str) -> float:
     if field not in frame.columns or len(frame) == 0:
-        return 0.0
-    if field in LIST_FIELDS:
-        present = frame[field].map(lambda v: bool(v) if isinstance(v, list) else False)
-    else:
-        present = frame[field].notna()
-    return float(present.mean())
+        return np.nan
+    values = frame[field]
+    if field == "authors":
+        return float(values.map(unique_authors).map(bool).mean())
+    return float(values.map(field_present).mean())
 
 
 fields = {
@@ -157,11 +161,13 @@ fields = {
     "Download URL": "download_url_sources",
 }
 
+SAMPLE_PAGES = 3  # ~300 bills per congress; raise for tighter estimates
+
 rows = []
 for congress in congress_range():
-    # One page per congress keeps the whole audit to ~13 quick calls.
-    sample = pd.DataFrame(fetch_all("documents", congress=congress, page_size=100, max_pages=1))
-    row = {"Congress": congress, "Sampled bills": len(sample)}
+    records, total = sample_documents(congress, pages=SAMPLE_PAGES)
+    sample = pd.DataFrame(records)
+    row = {"Congress": congress, "Retrieved bills": len(sample), "Congress total": total}
     for label, field in fields.items():
         row[label] = completion_rate(sample, field)
     rows.append(row)
@@ -183,7 +189,7 @@ redder means a data gap you should account for before drawing conclusions.
 # Reshape the completeness frame to long form and render it as a heatmap so the
 # gaps are obvious at a glance (dark red = missing, green = complete).
 heat = completeness.melt(
-    id_vars=["Congress", "Sampled bills"],
+    id_vars=["Congress", "Retrieved bills", "Congress total"],
     value_vars=list(fields),
     var_name="Field",
     value_name="Completion",
@@ -197,7 +203,7 @@ fig = px.density_heatmap(
     histfunc="avg",
     color_continuous_scale="RdYlGn",
     range_color=[0, 1],
-    title="Field Completeness by Congress (sampled)",
+    title="Field Completeness by Congress (random page sample)",
     labels={"Completion": "Completion rate"},
 )
 fig.update_xaxes(dtick=1)
@@ -215,20 +221,21 @@ coverage.
 # Render the completeness table as a client-side searchable/sortable table.
 display_completeness = completeness.copy()
 for label in fields:
-    display_completeness[label] = (display_completeness[label] * 100).round(0).astype(int).astype(str) + "%"
+    display_completeness[label] = (display_completeness[label] * 100).round(0).astype("Int64").astype(str) + "%"
 searchable_table(display_completeness, caption="Field completeness by congress (searchable)")
 ```
 
 ## What This Means for the Rest of the Book
 
-- **Author-based chapters** (authorship, co-authorship networks, dynasty proxies)
-  are reliable for recent congresses but thin out sharply for the oldest ones —
-  consistent with **H1**. Those chapters default to a recent congress for good reason.
-- **Chamber comparisons** should start at the congress where Senate data begins
-  (**H2**).
-- **Topic analysis** leans on bill *title text* rather than the sparse `subjects`
-  field (**H3**), because keyword matching over titles works even where structured
-  tags are absent.
+The field audit uses a **random sample of whole pages** per congress, so the
+rates estimate congress-wide completeness, with sampling error. Pages hold runs of
+consecutive bill numbers, which tend to be similar, so the effective sample is
+smaller than the bill count suggests; treat differences of a few points as noise.
+Missing fields in the response produce undefined rates; blank strings and empty
+author links are absent. These rates describe the API record, not the underlying
+legislative archive.
 
-Each analysis chapter keeps its data wrangling next to its visualization and
-interpretation, so the work stays auditable and easy to extend.
+Author analyses must report observed linkage coverage. Chamber comparisons need
+coverage checks for both chambers. Keyword matches can supplement missing subject
+tags, but sparse tags alone do not establish keyword accuracy. Validate topic
+matches manually before drawing policy conclusions.

@@ -14,13 +14,13 @@ kernelspec:
 # Membership History and Tenure
 
 How long do legislators stay, and do they move between the House and the Senate?
-This chapter samples legislators and expands their congress memberships to study
-tenure. It uses a modest sample so local previews stay responsive.
+This chapter builds the complete recorded membership table — every legislator in
+every congress the API serves — and studies tenure and chamber movement.
 
 ```{admonition} Goals and hypotheses
 :class: tip
 **Goals**
-- Reconstruct each sampled legislator's tenure from their `congresses_served` history.
+- Reconstruct every recorded legislator's tenure from per-congress membership rosters.
 - Distinguish long-serving veterans from single-term members.
 - Provide a **searchable tenure table** so any legislator can be looked up by name.
 
@@ -33,11 +33,14 @@ tenure. It uses a modest sample so local previews stay responsive.
   toward longer recorded tenures.
 ```
 
-```{admonition} A note on sampling
+```{admonition} Coverage, not sampling
 :class: warning
-Expanding membership history requires one API call per legislator, so this chapter
-works from a **sample** (`SAMPLE_SIZE`) rather than the full 1,000+ roster. Raise
-`SAMPLE_SIZE` for a fuller picture at the cost of a slower build.
+The roster for each congress and chamber comes from `/people?congress=N&type=…`,
+which uses the same membership links as each person's `congresses_served`
+history. This is a census of **recorded** memberships (about 60 API calls), not a
+sample. Counts are recorded congresses, not completed terms or years served.
+Tenure is censored at the archive edges: someone recorded in the first or latest
+archived congress may have served before or after it. Those people are flagged.
 ```
 
 ```{code-cell} ipython3
@@ -52,43 +55,25 @@ from pathlib import Path
 cwd = Path.cwd().resolve()
 sys.path[:0] = [str(cwd), str(cwd.parent)]
 
-from book_utils import api_get, fetch_all, full_name, wrap_label, searchable_table
+from book_utils import fetch_all, full_name, wrap_label, searchable_table, congress_range
 ```
 
 ```{code-cell} ipython3
 :tags: [hide-input]
 
-# --- COLLAPSIBLE ROSTER BLOCK ---
-# Pull one page of the legislator roster. full_name is available directly here.
-people = pd.DataFrame(fetch_all("people", page_size=100, max_pages=1))
-people[["id", "full_name", "first_name", "last_name"]].head()
-```
-
-```{code-cell} ipython3
-:tags: [hide-input]
-
-# --- COLLAPSIBLE MEMBERSHIP-EXPANSION BLOCK ---
-# For each sampled legislator, fetch their full record with congress memberships,
-# then emit one row per (person, congress) served. This "long" shape makes tenure
-# and position analysis straightforward.
-SAMPLE_SIZE = 40
-
+# --- COLLAPSIBLE MEMBERSHIP CENSUS BLOCK ---
+# One complete roster per (congress, chamber) yields one row per recorded
+# (person, congress, position). fetch_all refuses truncated or repeated pages.
+available = congress_range()
 membership_rows = []
-for person_id in people["id"].dropna().head(SAMPLE_SIZE):
-    person, _ = api_get(f"people/{person_id}", include_congresses="true")
-    name = full_name(person)
-    for membership in person.get("congresses_served") or []:
-        membership_rows.append(
-            {
-                "person_id": person_id,
-                "name": name,
-                "congress_number": membership.get("congress_number"),
-                "congress_ordinal": membership.get("congress_ordinal"),
-                "position": membership.get("position"),
-            }
-        )
+for congress in available:
+    for position in ["representative", "senator"]:
+        for person in fetch_all("people", congress=congress, type=position):
+            membership_rows.append({"person_id": str(person["id"]), "name": full_name(person),
+                                    "congress_number": congress, "position": position.title()})
 
-memberships = pd.DataFrame(membership_rows)
+memberships = pd.DataFrame(membership_rows, columns=["person_id", "name", "congress_number", "position"]).drop_duplicates()
+print(f"Recorded memberships: {len(memberships):,}; distinct people: {memberships['person_id'].nunique():,}")
 memberships.head()
 ```
 
@@ -97,31 +82,56 @@ memberships.head()
 
 # --- COLLAPSIBLE TENURE BLOCK ---
 # Collapse memberships to one row per (person, position), counting the distinct
-# congresses served. Sorting descending surfaces the longest-serving members.
+# congresses served. Flag spans that touch the archive edges (censored tenure).
 tenure = (
     memberships.groupby(["person_id", "name", "position"], as_index=False)
-    .agg(congresses_served=("congress_number", "nunique"))
+    .agg(congresses_served=("congress_number", "nunique"),
+         first_congress=("congress_number", "min"), last_congress=("congress_number", "max"))
     .sort_values("congresses_served", ascending=False)
 )
+person_span = memberships.groupby("person_id")["congress_number"].agg(["min", "max"])
+edge = person_span["min"].eq(min(available)) | person_span["max"].eq(max(available))
+tenure["censored"] = tenure["person_id"].map(edge).fillna(False).astype(bool)
 tenure.head(20)
+```
+
+## Chamber Movement (H2)
+
+A person is a *mover* when they hold recorded memberships in both chambers. The
+direction compares the first congress in each chamber.
+
+```{code-cell} ipython3
+:tags: [hide-input]
+
+firsts = (memberships.groupby(["person_id", "position"])["congress_number"].min()
+          .unstack().reindex(columns=["Representative", "Senator"]))
+both = firsts.dropna()
+direction = (both["Senator"] - both["Representative"]).map(
+    lambda gap: "House first" if gap > 0 else "Senate first" if gap < 0 else "Same congress")
+people_total = memberships["person_id"].nunique()
+print(f"People recorded in both chambers: {len(both):,} of {people_total:,}"
+      + (f" ({len(both) / people_total:.1%})" if people_total else ""))
+print(direction.value_counts().to_string() if len(direction) else "No chamber movers recorded")
 ```
 
 ## Search the Tenure Table
 
-Type a name to find any sampled legislator, or sort by `Congresses served` to see
-the veterans first.
+Type a name to find any recorded legislator, or sort by `Congresses served` to see
+the veterans first. `Censored` marks spans touching the first or latest archived
+congress.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
 
 # Client-side searchable tenure table.
 tenure_display = tenure.rename(
-    columns={"name": "Legislator", "position": "Position", "congresses_served": "Congresses served"}
-)[["Legislator", "Position", "Congresses served"]]
-searchable_table(tenure_display, caption="Sampled legislator tenure (searchable)")
+    columns={"name": "Legislator", "position": "Position", "congresses_served": "Congresses served",
+             "first_congress": "First", "last_congress": "Last", "censored": "Censored"}
+)[["Legislator", "Position", "Congresses served", "First", "Last", "Censored"]]
+searchable_table(tenure_display, caption="Recorded legislator tenure (searchable)")
 ```
 
-## Longest-Serving in the Sample
+## Longest-Serving Legislators
 
 Names are wrapped so long compound surnames and suffixes stay readable.
 
@@ -129,7 +139,7 @@ Names are wrapped so long compound surnames and suffixes stay readable.
 :tags: [hide-input]
 
 # --- COLLAPSIBLE TOP-TENURE CHART BLOCK ---
-# Take the longest-serving members in the sample and wrap their names for the axis.
+# Take the longest-serving members and wrap their names for the axis.
 top_tenure = tenure.head(15).sort_values("congresses_served").copy()
 top_tenure["label"] = top_tenure["name"].map(lambda n: wrap_label(n, width=24))
 
@@ -140,7 +150,7 @@ fig = px.bar(
     color="position",
     orientation="h",
     custom_data=["name"],
-    title="Longest-Serving Legislators (Sampled)",
+    title="Longest-Serving Legislators (recorded congresses)",
     labels={"congresses_served": "Congresses served", "label": "Legislator", "position": "Position"},
 )
 fig.update_traces(hovertemplate="%{customdata[0]}<br>Congresses served: %{x}<extra></extra>")
@@ -151,19 +161,21 @@ fig
 ## Tenure Distribution
 
 The histogram shows how many legislators served how many congresses, split by
-position. A tall bar at one or two congresses with a thin veteran tail is the
-right-skew predicted by **H1**.
+position, **excluding censored spans** so archive edges do not pile up short
+tenures. The unit is a person-position combination: a chamber switcher can appear
+twice. Missing history can still shorten observed tenure, so this histogram does
+not establish full-career tenure or term-limit compliance.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
 
 # --- COLLAPSIBLE DISTRIBUTION BLOCK ---
 px.histogram(
-    tenure,
+    tenure.loc[~tenure["censored"]],
     x="congresses_served",
     color="position",
     barmode="group",
-    title="Sampled Legislator Tenure Distribution",
+    title="Recorded Legislator Tenure Distribution",
     labels={"congresses_served": "Congresses served", "count": "Legislators", "position": "Position"},
 )
 ```

@@ -11,12 +11,11 @@ kernelspec:
   name: python3
 ---
 
-# Legislative Productivity Across Congresses
+# Recorded Bill Activity Across Congresses
 
-How busy was each Congress, really? This chapter compares legislative
-productivity across the 8th through 20th Philippine Congresses — raw bill volume,
+This chapter compares recorded bill activity across the 8th through 20th Philippine Congresses — raw bill volume,
 the House/Senate mix, bills per member, committee density, and which congresses
-stand out as unusually active or quiet once we adjust for size.
+differ in recorded filing ratios after a minimum coverage screen.
 
 ```{admonition} Goals and hypotheses
 :class: tip
@@ -57,8 +56,8 @@ from book_utils import fetch_all, searchable_table
 :tags: [hide-input]
 
 # --- COLLAPSIBLE DATA PREPARATION BLOCK ---
-# Pull every congress with its aggregate stats. These are full, exact totals
-# (no sampling), so every metric below covers the complete 8-20 range.
+# Pull every congress with its aggregate stats. These are API aggregates,
+# not verified totals of all legislative activity or unique membership.
 congresses = pd.DataFrame(fetch_all("congresses", include_stats="true"))
 congresses = congresses.sort_values("congress_number")
 
@@ -72,7 +71,7 @@ count_cols = [
     "total_senate_bills",
 ]
 for col in count_cols:
-    congresses[col] = pd.to_numeric(congresses[col], errors="coerce").fillna(0)
+    congresses[col] = pd.to_numeric(congresses[col], errors="coerce")
 
 # Derived productivity metrics. np.where guards against divide-by-zero for any
 # congress with missing membership or committee counts.
@@ -97,11 +96,22 @@ congresses["senate_bill_share"] = np.where(
     congresses["total_senate_bills"] / congresses["total_bills"],
     np.nan,
 )
+# Restrict the cross-congress ranking to ended terms with nonzero coverage in
+# both chambers and both membership denominators. This is a minimum screen,
+# not proof of archive completeness. Preserve the raw counts for every term.
+end_dates = pd.to_datetime(congresses["end_date"], errors="coerce", utc=True)
+ended = end_dates.notna() & end_dates.lt(pd.Timestamp.now(tz="UTC").normalize())
+congresses["comparison_eligible"] = ended & congresses[
+    ["total_house_bills", "total_senate_bills", "total_representatives", "total_senators"]
+].gt(0).all(axis=1)
+congresses.loc[~congresses["comparison_eligible"], "bills_per_member"] = np.nan
+congresses["house_bills_per_recorded_member"] = congresses["total_house_bills"] / congresses["total_representatives"].where(congresses["total_representatives"] > 0)
+congresses["senate_bills_per_recorded_member"] = congresses["total_senate_bills"] / congresses["total_senators"].where(congresses["total_senators"] > 0)
 congresses["productivity_rank"] = congresses["bills_per_member"].rank(method="min", ascending=False)
 ```
 
 The overview table below is **searchable and sortable** — sort by `bills_per_member`
-to see the most productive congresses, or type a year to jump to an era.
+to inspect the recorded filing ratios, or type a year to jump to an era.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
@@ -119,6 +129,9 @@ overview = congresses[
         "total_bills",
         "total_house_bills",
         "total_senate_bills",
+        "comparison_eligible",
+        "house_bills_per_recorded_member",
+        "senate_bills_per_recorded_member",
         "bills_per_member",
         "bills_per_committee",
     ]
@@ -132,9 +145,16 @@ searchable_table(overview, caption="Congress overview (searchable & sortable)", 
 
 Use the dropdown to select **any congress from 8 to 20** and see its House vs.
 Senate output. This is the direct way to answer "what did the *n*th Congress look
-like?" without scrolling a chart. Remember from the completeness audit that
-congresses **8–12 have no Senate bills recorded**, so their Senate bar is zero by
-data availability, not by inactivity.
+like?" without scrolling a chart. Congresses listed below have **no Senate bills
+recorded** in the API; their Senate bar is zero by data availability, which is
+not evidence that the Senate filed nothing.
+
+```{code-cell} ipython3
+:tags: [hide-input]
+
+no_senate = congresses.loc[congresses["total_senate_bills"].fillna(0).eq(0), "ordinal"].tolist()
+print("Congresses with zero recorded Senate bills:", ", ".join(no_senate) or "none")
+```
 
 ```{code-cell} ipython3
 :tags: [hide-input]
@@ -153,7 +173,7 @@ fig = go.Figure(
         x=chambers,
         y=[default_row["total_house_bills"], default_row["total_senate_bills"]],
         marker_color=["#2b6cb0", "#c05621"],
-        text=[int(default_row["total_house_bills"]), int(default_row["total_senate_bills"])],
+        text=[default_row["total_house_bills"], default_row["total_senate_bills"]],
         textposition="outside",
     )
 )
@@ -168,18 +188,18 @@ for _, row in selector.iterrows():
             method="update",
             args=[
                 {"y": [[row["total_house_bills"], row["total_senate_bills"]]],
-                 "text": [[int(row["total_house_bills"]), int(row["total_senate_bills"])]]},
+                 "text": [[row["total_house_bills"], row["total_senate_bills"]]]},
                 {"title": f"Bills Filed by Chamber - {label} · "
-                          f"{int(row['total_members'])} members · "
-                          f"{row['bills_per_member']:.1f} bills/member"},
+                          f"{row['total_members']:g} members · "
+                          f"coverage screen: {row['comparison_eligible']}"},
             ],
         )
     )
 
 fig.update_layout(
     title=f"Bills Filed by Chamber - {default_row['ordinal']} ({default_row['year_range']}) · "
-          f"{int(default_row['total_members'])} members · "
-          f"{default_row['bills_per_member']:.1f} bills/member",
+          f"{default_row['total_members']:g} members · "
+          f"coverage screen: {default_row['comparison_eligible']}",
     yaxis_title="Bills filed",
     xaxis_title="Chamber",
     updatemenus=[
@@ -234,50 +254,55 @@ fig.update_layout(legend_title_text="", xaxis_tickangle=-45)
 fig
 ```
 
-The House out-files the Senate everywhere Senate data exists — supporting **H2**.
-The zero Senate bars for the 8th–12th congresses are the coverage gap, not a
-legislative fact.
+Use these bars to inspect recorded chamber volumes. A zero or low count can
+reflect archive coverage; the chart alone does not confirm H2.
 
 ## Productivity Normalized by Membership
 
-This view ranks congresses by bills filed *per legislator*. It is the fair way to
-compare a large chamber against an unusually active one.
+This view compares **recorded bills per recorded member, separately for each
+chamber**, for ended terms passing a minimum coverage screen. A pooled ratio
+(all bills over all members) mostly measures the House, which has roughly ten
+times as many members, so it hides Senate variation. Ongoing terms and terms
+missing either chamber's bills or members are excluded. Positive counts do not
+guarantee completeness. The API counts membership by groups and may count a
+person in multiple groups; this is not a verified seat count, member-year
+exposure, or measure of effectiveness.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
 
-# --- COLLAPSIBLE CHART BLOCK ---
-# Sort ascending so the most productive congress lands at the top of the bar chart.
-ranked = congresses.sort_values("bills_per_member", ascending=True)
+# --- COLLAPSIBLE CHAMBER-RATIO BLOCK ---
+# One row per (congress, chamber) for eligible terms. Both the ranking chart and
+# the flags below use this frame.
+rates = congresses.loc[congresses["comparison_eligible"]].melt(
+    id_vars=["congress_number", "ordinal", "year_range"],
+    value_vars=["house_bills_per_recorded_member", "senate_bills_per_recorded_member"],
+    var_name="chamber",
+    value_name="chamber_ratio",
+)
+rates["chamber"] = rates["chamber"].map(
+    {"house_bills_per_recorded_member": "House", "senate_bills_per_recorded_member": "Senate"}
+)
 
 fig = px.bar(
-    ranked,
-    x="bills_per_member",
+    rates.sort_values("congress_number"),
+    x="chamber_ratio",
     y="ordinal",
+    color="chamber",
+    facet_col="chamber",
     orientation="h",
-    color="total_bills",
-    color_continuous_scale="Viridis",
-    title="Bills Filed per Member by Congress",
-    labels={
-        "bills_per_member": "Bills per member",
-        "ordinal": "Congress",
-        "total_bills": "Total bills",
-    },
-    hover_data=[
-        "year_range",
-        "total_bills",
-        "total_members",
-        "total_house_bills",
-        "total_senate_bills",
-    ],
+    title="Recorded Bills per Recorded Member, by Chamber",
+    labels={"chamber_ratio": "Bills per member", "ordinal": "Congress", "chamber": "Chamber"},
+    hover_data=["year_range"],
 )
-fig.update_layout(coloraxis_colorbar_title="Total bills")
+fig.update_xaxes(matches=None)  # chambers differ in scale; give each its own axis
+fig.update_layout(showlegend=False)
 fig
 ```
 
-Compare this ordering with the raw-volume chart above: the two rankings differ,
-which is exactly what **H1** predicts — size and per-member effort are not the
-same story.
+Compare the rankings descriptively. Membership normalization does not control
+for coverage, tenure within a congress, filing rules, or bill outcomes; it cannot
+measure effort or establish H1.
 
 ## Output, Committees, and Members
 
@@ -289,7 +314,7 @@ congress; bubble size is bills per member.
 
 # --- COLLAPSIBLE CHART BLOCK ---
 fig = px.scatter(
-    congresses,
+    congresses.dropna(subset=["bills_per_member"]),
     x="total_committees",
     y="total_bills",
     size="bills_per_member",
@@ -316,7 +341,7 @@ the split moves from one congress to the next.
 
 # --- COLLAPSIBLE CHART BLOCK ---
 # Normalize House/Senate shares to a fraction so the area chart reads as a mix.
-mix = congresses.melt(
+mix = congresses.loc[congresses["comparison_eligible"]].melt(
     id_vars=["ordinal", "congress_number", "year_range"],
     value_vars=["house_bill_share", "senate_bill_share"],
     var_name="bill_share",
@@ -342,54 +367,40 @@ fig
 
 ## Productivity Flags
 
-The z-score below flags congresses whose bills-per-member rate is far from the
-historical average *in this dataset*. These are candidates for closer qualitative
+The z-score below describes each chamber's bills-per-member rate against that
+chamber's own history, among ended terms passing the same minimum coverage screen. A one-standard-deviation threshold is a
+descriptive flag, not a significance test or evidence of an exceptional congress. These are candidates for closer qualitative
 review, not automatic judgments about performance.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
 
 # --- COLLAPSIBLE OUTLIER-DETECTION BLOCK ---
-# Standardize bills_per_member into a z-score, then label anything beyond +/-1 SD.
-mean_productivity = congresses["bills_per_member"].mean(skipna=True)
-std_productivity = congresses["bills_per_member"].std(skipna=True)
-congresses["productivity_z"] = (
-    congresses["bills_per_member"] - mean_productivity
-) / std_productivity
-
-flagged = congresses.assign(
-    flag=np.select(
-        [
-            congresses["productivity_z"] >= 1,
-            congresses["productivity_z"] <= -1,
-        ],
-        ["High output per member", "Low output per member"],
-        default="Near average",
-    )
+# Standardize each chamber's ratio against that chamber's own mean and SD, then
+# label anything beyond +/-1 SD. Fewer than two distinct values leaves it unscored.
+by_chamber = rates.groupby("chamber")["chamber_ratio"]
+flagged = rates.assign(
+    productivity_z=(rates["chamber_ratio"] - by_chamber.transform("mean"))
+    / by_chamber.transform("std").replace(0, np.nan)
+)
+flagged["flag"] = np.select(
+    [flagged["productivity_z"] >= 1, flagged["productivity_z"] <= -1, flagged["productivity_z"].notna()],
+    ["High recorded ratio", "Low recorded ratio", "Within one SD"],
+    default="Unscored",
 )
 
 fig = px.scatter(
     flagged,
     x="congress_number",
-    y="bills_per_member",
+    y="chamber_ratio",
     color="flag",
-    size="total_bills",
+    facet_row="chamber",
     hover_name="ordinal",
-    hover_data=[
-        "year_range",
-        "total_members",
-        "total_committees",
-        "total_bills",
-        "productivity_z",
-    ],
-    title="Productivity Outlier Flags",
-    labels={
-        "congress_number": "Congress number",
-        "bills_per_member": "Bills per member",
-        "flag": "",
-    },
+    hover_data=["year_range", "productivity_z"],
+    title="Per-Chamber Productivity Flags",
+    labels={"congress_number": "Congress number", "chamber_ratio": "Bills per member", "flag": ""},
 )
-fig.add_hline(y=mean_productivity, line_dash="dash", line_color="gray", annotation_text="Average")
+fig.update_yaxes(matches=None)
 fig.update_xaxes(dtick=1)
 fig
 ```
@@ -398,7 +409,7 @@ fig
 :tags: [hide-input]
 
 # Top congresses by per-member productivity, formatted for reading.
-summary = congresses.sort_values("bills_per_member", ascending=False)[
+summary = congresses.dropna(subset=["bills_per_member"]).sort_values("bills_per_member", ascending=False)[
     [
         "ordinal",
         "year_range",
@@ -406,6 +417,8 @@ summary = congresses.sort_values("bills_per_member", ascending=False)[
         "total_members",
         "total_committees",
         "bills_per_member",
+        "house_bills_per_recorded_member",
+        "senate_bills_per_recorded_member",
         "bills_per_committee",
         "house_bill_share",
         "senate_bill_share",
@@ -415,6 +428,8 @@ summary = congresses.sort_values("bills_per_member", ascending=False)[
 summary.style.format(
     {
         "bills_per_member": "{:.1f}",
+        "house_bills_per_recorded_member": "{:.1f}",
+        "senate_bills_per_recorded_member": "{:.1f}",
         "bills_per_committee": "{:.1f}",
         "house_bill_share": "{:.0%}",
         "senate_bill_share": "{:.0%}",
@@ -422,8 +437,8 @@ summary.style.format(
 )
 ```
 
-The flagged outliers here are the congresses that satisfy **H3**: they stay
-unusual even after normalizing for membership.
+Flags identify records for further coverage review. They do not confirm H3
+or establish differences in legislative performance.
 
 ## Questions to Investigate
 

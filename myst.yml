@@ -34,6 +34,7 @@ project:
       children:
         - file: chapters/appendix-topic-roadmap.md
         - file: docs/full-text-ingestion.md
+        - file: docs/analysis-audit.md
 site:
   template: book-theme
   title: Philippine Congress Data Analysis
